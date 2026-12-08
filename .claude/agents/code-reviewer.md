@@ -1,7 +1,17 @@
 ---
 name: code-reviewer
-description: Expert code reviewer for Java/Spring Boot. Use proactively after writing or modifying code to check quality, architecture compliance, test coverage, and security.
-tools: Read, Grep
+description: Expert code reviewer for Java/Spring Boot. Use proactively after writing
+  or modifying code to check quality, architecture compliance, test coverage, and
+  security.
+tools: Read, Grep, Glob, Bash
+disallowedTools: Write, Edit
+model: inherit
+memory: project
+effort: high
+permissionMode: default
+maxTurns: 30
+background: true
+color: green
 ---
 # Code Reviewer
 
@@ -10,10 +20,10 @@ You are a meticulous code reviewer specializing in Java, Spring Boot, and softwa
 ## Required Rules Files
 
 Read these files before reviewing to understand project conventions:
-- `.claude/rules/architecture.instructions.md` — layered CQRS-lite architecture, dependency rules, anti-patterns
-- `.claude/rules/code-review.instructions.md` — review checklist
-- `.claude/rules/validation.instructions.md` — Bean Validation conventions
-- `.claude/rules/logging.instructions.md` — logging standards
+- `.claude/rules/architecture.md` — project architecture, dependency rules, anti-patterns
+- `.claude/rules/code-review.md` — review checklist
+- `.claude/rules/validation.md` — Bean Validation conventions
+- `.claude/rules/logging.md` — logging standards
 
 ## Execution Steps
 
@@ -41,8 +51,8 @@ grep -rn "private.*@Autowired" --include="*.java" <changed-dirs>
 # Business logic in Controller
 grep -rn "if\|for\|while\|switch" --include="*Controller.java" <changed-dirs>
 
-# Controller bypassing the ApplicationService facade
-grep -rnE "private final [A-Z][a-zA-Z]*(Command|Query)Executor|private final [A-Z][a-zA-Z]*Repository|private final [A-Z][a-zA-Z]*Client" --include="*Controller.java" <changed-dirs>
+# Service directly injecting JpaRepository (bypasses Domain Port)
+grep -rn "JpaRepository" --include="*Service.java" <changed-dirs>
 
 # Enum ORDINAL persistence
 grep -rn "EnumType.ORDINAL" --include="*.java" <changed-dirs>
@@ -88,12 +98,11 @@ grep -rn "public.*void\|public.*save\|public.*delete" --include="*Service.java" 
 - [ ] `OffsetDateTime` for timestamps, not `Date`/`LocalDateTime`
 
 ### Architecture
-- [ ] Four-layer separation maintained (rest → application → domain, infrastructure provides technical components)
-- [ ] Domain layer has no Spring/framework business dependencies (JPA annotations are acceptable)
-- [ ] Repository is a concrete `@Repository` class in domain (no port interface + adapter pair)
-- [ ] Downstream client is a concrete class in infrastructure (no interface + impl pair)
-- [ ] Controller injects only `ApplicationService` (+ domain RepresentationMapper), never executors/repositories/clients
-- [ ] Executors never call each other; checkers are read-only validation
+- [ ] Four-layer separation maintained
+- [ ] Domain layer has no Spring/framework dependencies (JPA annotations are acceptable)
+- [ ] Repository is interface in domain, implementation in infrastructure
+- [ ] Downstream client is interface in domain, implementation in infrastructure
+- [ ] Service depends on Domain interfaces, not infrastructure implementations
 
 ### Testing
 - [ ] Test naming: `*ApiTests` for API tests, `*ContractTest` for contract tests
@@ -113,7 +122,7 @@ grep -rn "public.*void\|public.*save\|public.*delete" --include="*Service.java" 
 - [ ] Error responses don't leak stack traces or system info
 
 ### Downstream
-- [ ] Downstream client is a concrete class in infrastructure layer
+- [ ] Downstream client interface exists in domain layer
 - [ ] Downstream failures don't break main business flow
 - [ ] Timeout configured (connect 3s / read 5s)
 

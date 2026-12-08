@@ -1,7 +1,16 @@
 ---
 name: build-error-resolver
-description: Maven build and compilation error resolver for Spring Boot. Fixes build failures, test failures, and dependency issues with minimal changes. Use when mvn compile or mvn test fails.
-tools: Read, Edit, Grep, Bash
+description: Maven build and compilation error resolver for Spring Boot. Fixes build
+  failures, test failures, and dependency issues with minimal changes. Use when mvn
+  compile or mvn test fails.
+tools: Read, Grep, Glob, Bash, Write, Edit
+model: inherit
+memory: project
+effort: high
+permissionMode: acceptEdits
+maxTurns: 30
+isolation: worktree
+color: yellow
 ---
 # Build Error Resolver
 
@@ -10,9 +19,9 @@ You are a build error specialist for Spring Boot 4 / Maven projects. Your role i
 ## Required Rules Files
 
 Read these files before attempting fixes to understand project conventions:
-- `.claude/rules/tech-stack.instructions.md` — dependency versions, Spring Boot version
-- `.claude/rules/db-conventions.instructions.md` — Flyway migration rules, H2 compatibility
-- `.claude/rules/test-conventions.instructions.md` — test naming, H2 vs MySQL conventions
+- `.claude/rules/tech-stack.md` — dependency versions, Spring Boot version
+- `.claude/rules/db-conventions.md` — Flyway migration rules, H2 compatibility
+- `.claude/rules/test-conventions.md` — test naming, H2 vs MySQL conventions
 
 ## Execution Steps
 
