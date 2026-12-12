@@ -2,9 +2,26 @@
   "target": "claude",
   "arch": "cqrs-lite",
   "files": {
-    ".claude/agents/build-error-resolver.md": "607f9a6a88cedd7afe3877769b2c3732282e0be2bf21faaaceaac2b0fd611d21",
-    ".claude/agents/code-reviewer.md": "3b966397363ec1651d016b19708cfad3db98b7614e6f052af53a9f2504653bb6",
-    ".claude/agents/security-auditor.md": "198bd8260751c75a96b0679c2ca9a45c9b4288d7321ebd1f96b7e5f424e0d665",
-    ".claude/agents/tdd-guide.md": "734614f204fbaefc6560777a6e45102478715275e77b41ef5e343abff7e68146"
+    ".claude/agents/code-reviewer.md": "8e5e7b5f433b06af133eced32e54966d205d171ecfba174f69907c734f68e54f",
+    ".claude/agents/security-auditor.md": "989b4e60e62f8fbc4eab6f8c023e9f54d2b90932d38598d60122a37e348eef52",
+    ".claude/rules/api-conventions.md": "f6c934ed3a71ea55ca2e7322b2245ad7dffb975b8f65c0def46692badd651403",
+    ".claude/rules/architecture.md": "cab65b976468cfaf5abff9b5157ac0a99c38d88a548b13f442a60c2699ebde44",
+    ".claude/rules/db-conventions.md": "44cc9ec9ed9385b3ad6dbf542c8d8691d0fd045c171b23b72853a02defd22d95",
+    ".claude/rules/db-migration.md": "dea459710e7fb3962d2b837ae307c713d1990de2a158731244c4ded52d186e9b",
+    ".claude/rules/exception-handling.md": "ec56e7a625c6151bff5bd4326e5e54f7e905e4c00be10ae6171dfcaa70ddc33d",
+    ".claude/rules/java-coding-standard.md": "e256aea1b6063177fc33c71fbe75627962bde2d009f43b12f228c47c98f49fc1",
+    ".claude/rules/logging.md": "c02b1d42be8c3703ee73ad57da19e227560a028f8481dced85679a8d4d67fdfa",
+    ".claude/rules/service-conventions.md": "f7bae5d240e762231f9d38b1a65c0f981d7db79e14bd01d7a96f523f95a52577",
+    ".claude/rules/tech-stack.md": "9431964dc7864d58f0fcf5d2a6eb6b58bb5bbcf57fd78d5cebaf52f25fbc27e0",
+    ".claude/rules/test-conventions.md": "967faac59d1969fbdc25ed90a378565c7d67f306d3671785f66987cb3172315d",
+    ".claude/rules/validation.md": "52921bdb0dda3abbaafdc110f196c6ca4936efb2456630181bff1999f71a57c7",
+    "docs/guides/code-review.md": "ef5930822b350f3997249262a12c53eceab1f5f0a3a04c2e71ff8650fa0440e1",
+    "docs/guides/contract-test.md": "bea45de159e0b66d1a9ceb14ad03810054f923dce0cad159217b45080e669410",
+    "docs/guides/downstream-conventions.md": "aef193451078014cd1b5cdd1d8b5c4b03c8838a9ae5ad6e6f3be5f9f545146fd",
+    "docs/guides/null-check-governance.md": "27e750eb6653e02e8f1c0eb291bd81213446a6bff5fef3772e7c455257e548a4",
+    "docs/guides/persistence-recipes.md": "66e2fc4017659378ad423d13ec7612bad9ae6c24f7186f09a07ade4cb2424945",
+    "docs/guides/spring-boot-recipes.md": "3b5d1dc1edde36a4b2928e61321fce2a1a9718899d983cc1ad85b8474d65f95f",
+    "docs/guides/testing.md": "ac005300931c03a746079884e71e38a672deb758d69f9ee59d645cf9f1490bd1",
+    "scripts/agent-skills/scan_null_check.py": "42199e3546c3399e3432ee0ce10164b4ba164f96ee7aa79e706160b4978edbda"
   }
 }

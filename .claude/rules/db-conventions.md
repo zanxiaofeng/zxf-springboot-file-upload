@@ -1,231 +1,56 @@
 ---
 paths:
-- '**/*.sql'
-- '**/*.java'
-- '**/*.yml'
-- '**/*.yaml'
-- '**/*.properties'
+  - "**/src/main/**/*.sql"
+  - "**/src/main/**/*Repository.java"
+  - "**/src/main/**/*JpaAdapter.java"
+  - "**/src/main/**/domain/**/*.java"
+  - "**/src/main/**/*JpaSupport.java"
 ---
 # Database Conventions
 
-> **职责边界：** 本文件定义 Entity 映射规则、`@Version` 乐观锁、H2 兼容性、索引策略、N+1 查询防护。迁移文件规范见 `db-migration.md`，Entity 领域方法与 Lombok 模板见 `architecture.md` §3.1。
+> 本文件保留 Entity 与 DDL 高频约束；完整 Entity / VO 模板、H2/MySQL 映射、ID 策略、MyBatis 对照与 N+1 样例见 `docs/guides/persistence-recipes.md`，迁移规则见 `db-migration.md`。
 
-***
+## 1. Entity 红线
 
-## Migration Rules
-- All DDL via Flyway migration
-- Naming: `V{version}__{description}.sql`
-- H2 compatible: avoid MySQL-specific syntax in core migrations
-- Test data via `@Sql` scripts in `src/test/resources/sql-data/` (cleanup + init + cases)
-- MySQL-specific in `db/migration/mysql/`
-- **Never modify merged migrations** — add corrective migrations instead
-
-> 完整迁移规范见 `db-migration.md`。
-
-***
-
-## Entity Rules
-
-> 基于 **JPA / Hibernate 7**（Spring Boot 默认持久层）。**MyBatis Plus** 项目的对应方案见下方「MyBatis Plus 替代」小节。
-
-### Entity 模板
+| 规则 | 约定 |
+|------|------|
+| 可变实体 | 必须有 `@Version`，DDL 对应 `version BIGINT NOT NULL` |
+| 时间戳 | `OffsetDateTime` + `@PrePersist` / `@PreUpdate`；不要只用 `@Builder.Default` 初始化审计时间 |
+| 枚举 | `@Enumerated(EnumType.STRING)`，禁止 ORDINAL |
+| 必填字段 | Entity `nullable=false`、DTO 约束、DDL NOT NULL 三层一致；长度和唯一约束同样对齐 |
+| 构造器 | JPA protected 无参构造器；业务创建经工厂/Builder，不暴露通用 public setter |
+| 状态迁移 | 使用意图明确的领域方法，不在 Mapper/Controller 逐字段修改状态 |
+| Lombok | Entity 禁止 `@Data`；toString 排除懒加载关联与敏感字段 |
+| 软删除 | 按需使用 Hibernate 7 `@SQLRestriction`，不使用已废弃 `@Where` |
 
 ```java
-@Entity
-@Table(name = "{table_name}")
-@Getter
-@NoArgsConstructor(access = AccessLevel.PROTECTED)
-@AllArgsConstructor(access = AccessLevel.PRIVATE)
-@Builder
-@ToString(of = {"id", "{key_field}"})
-public class {Entity} {
+// equals 仅在双方 id 均非空且相等时成立；equals 用 instanceof，hashCode 固定为类字面量——
+// 持久化前后稳定，且与可 equals 的子类/Hibernate 代理保持相同哈希。禁止 Objects.hashCode(id)。
+@Override
+public boolean equals(Object other) {
+    if (this == other) { return true; }
+    if (!(other instanceof {Entity} that)) { return false; }
+    return id != null && id.equals(that.id);
+}
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Long id;
-
-    // 必须字段：nullable = false + 业务约束
-    @Column(nullable = false, unique = true, length = 50)
-    private String name;
-
-    // 枚举：必须 STRING 持久化，禁止 ORDINAL
-    @Enumerated(EnumType.STRING)
-    @Column(length = 20)
-    @Builder.Default
-    private {Entity}Status status = {Entity}Status.ACTIVE;
-
-    // 乐观锁：所有可变实体必须
-    @Version
-    private Long version;
-
-    // 时间戳：OffsetDateTime，不用 Date/LocalDateTime
-    @Column(updatable = false)
-    private OffsetDateTime createdAt;
-
-    private OffsetDateTime updatedAt;
-
-    // ── 生命周期回调 ──
-
-    @PrePersist
-    protected void onCreate() {
-        createdAt = OffsetDateTime.now();
-    }
-
-    @PreUpdate
-    protected void onUpdate() {
-        updatedAt = OffsetDateTime.now();
-    }
-
-    // ── 领域方法：封装业务规则 ──
-
-    public void rename(String newName) {
-        Assert.hasText(newName, "name must not be blank");
-        this.name = newName;
-    }
-
-    // ── equals/hashCode：基于 id (JPA Identity Pattern) ──
-
-    @Override
-    public boolean equals(Object o) {
-        if (this == o) return true;
-        if (!(o instanceof {Entity} that)) return false;
-        return id != null && id.equals(that.id);
-    }
-
-    @Override
-    public int hashCode() {
-        return getClass().hashCode();
-    }
+@Override
+public int hashCode() {
+    return {Entity}.class.hashCode();
 }
 ```
 
-### 关键规则
+## 2. 关联映射与 N+1 查询选型决策（高频性能陷阱防御）
 
-| 规则 | 说明 |
-|------|------|
-| Id | auto-generated (`IDENTITY` for MySQL, `SEQUENCE` for PostgreSQL) |
-| Timestamps | 用 `@PrePersist` / `@PreUpdate` 生命周期回调（见 `architecture.md` §7.1），`OffsetDateTime` 类型；不依赖 `@Builder.Default`，纯时间戳场景不引入 JPA Auditing |
-| Enums | use `@Enumerated(EnumType.STRING)`, **never ORDINAL** |
-| Columns | never nullable for required fields, use `nullable = false` |
-| **乐观锁** | **所有可变实体必须启用 `@Version`**（防止并发更新丢失数据） |
-| 构造器保护 | `@NoArgsConstructor(access = PROTECTED)` + `@AllArgsConstructor(access = PRIVATE)`，强制通过 Builder 或工厂创建 |
-| equals/hashCode | 基于 id（JPA Identity Pattern）；未持久化实体（id 为 null）用 `getClass().hashCode()` 避免冲突 |
-| 领域方法 | 状态变更通过意图明确的方法（`activate()` / `rename()`），替代 setter |
+- **关联关系最小化**：**跨聚合一律只存外键 ID（`Long customerId`），禁止跨聚合建 JPA 对象引用**；仅聚合根与强一致共同变更的子实体可建单向或受控 `@OneToMany`。
+- **消灭隐式 EAGER**：JPA 的 `@ManyToOne` 与 `@OneToOne` **默认是 `EAGER`**——代码中所有关联注解**必须显式声明 `fetch = FetchType.LAZY`**。注意 `@OneToOne` 在不持外键的 `mappedBy` 一侧 LAZY 不生效（未做字节码增强时仍会立即加载），这类关系优先改为只存外键 ID。
+- **N+1 防护方案三选一（严禁无脑 `JOIN FETCH`）**：
+  1. **单对象或无分页小结果集需连带子集合** → 用 `@EntityGraph(attributePaths = {...})` 或 `@Query("... JOIN FETCH ...")`。
+  2. **带 `Pageable` 分页的查询需加载 `@OneToMany` 集合** → **严禁在分页查询上直接 `JOIN FETCH` 一对多集合**（会导致 Hibernate 退化为全表加载内存分页 `HHH90003004` 引发 OOM！），必须改用 **`@BatchSize(size = 50)`** 或“先分页查主表 ID 列表 → 再 `WHERE id IN (:ids)` 批量装配”。Hibernate 默认对这种写法只打一行 WARN，必须开启 `hibernate.query.fail_on_pagination_over_collection_fetch` 让它直接失败（配置见 `tech-stack.md`）。
+  3. **只读列表 / 多表汇总展示** → 直接定义 **`record` / 接口 Projection 投影查询**，只查所需列，不加载完整受管 Entity（省去脏检查与关联查询开销）。
+- **索引设计**：外键列、唯一约束、高频 `WHERE` 与 `ORDER BY` 列必须建索引；复合索引遵循**高选择性列在前 + 最左前缀匹配**；命名统一 `idx_{table}_{column}` / `uk_{table}_{column}` / `fk_{table}_{referenced}`。
 
-### 约束三层对齐（DTO ↔ 实体 ↔ DDL）
+## 3. DDL 与兼容性
 
-应用层校验都可能被绕过（直接 SQL、迁移脚本），数据库 `NOT NULL`/唯一/外键约束是不依赖调用路径的最终保证。**DTO 注解、实体注解、DDL 三层必须表达同一约束集：**
-
-| 代码层约束 | DDL 对应 | 不一致的典型后果 |
-|-----------|---------|----------------|
-| `@NotNull` / `@NotBlank` | `NOT NULL` | 校验放行的 null 在 INSERT 时报 500 |
-| `@Size(max = 64)` | `VARCHAR(64)` | 校验放行 64 字符，列仅 32，截断或报错 |
-| 业务唯一字段 | `UNIQUE` 约束 | 代码未查重，并发下重复数据落盘 |
-
-**规则：**
-- 对齐检查是**迁移审查固定环节**——Flyway 变更合入时 diff 列约束与实体/DTO 注解（对应 NC-013，见 `null-check-governance.md` §3）
-- 反向不一致同样有害：DDL 更严会把入口 400 推迟为持久层 500，**修复方向是补 DTO 注解而非放松 DDL**
-- 兜底是「兜」而非「堵」：`DataIntegrityViolationException` → 409 由 `exception-handling.md` §6.2 统一映射，友好报错由前置校验给出
-
-### @Version (Optimistic Locking)
-
-**所有可变实体必须添加 `@Version`：**
-
-```sql
--- DDL
-CREATE TABLE {table} (
-    ...
-    version BIGINT DEFAULT 0 NOT NULL,
-    ...
-);
-```
-
-```java
-// Entity
-@Version
-private Long version;
-```
-
-JPA 自动处理：更新时检查 version，不匹配抛出 `OptimisticLockingFailureException`。
-
-> Service 层乐观锁异常处理见 `service-conventions.md` §5。异常处理完整规范见 `exception-handling.md`。
-
-### MyBatis Plus 替代(JPA → MyBatis Plus)
-
-选用 MyBatis Plus 的工程,JPA 注解不生效,对应方案:
-
-| 关注点 | JPA(Hibernate 7) | MyBatis Plus |
-|--------|------|------|
-| 乐观锁 | `jakarta.persistence.@Version` | `com.baomidou.mybatisplus.annotation.@Version` + 注册 `OptimisticLockerInnerInterceptor` |
-| 审计时间戳 | `@CreatedDate` / `@LastModifiedDate` + `AuditingEntityListener` | `@TableField(fill = INSERT / INSERT_UPDATE)` + 自定义 `MetaObjectHandler` |
-| ID 策略 | `@GeneratedValue(IDENTITY / SEQUENCE)` | `@TableId(IdType.AUTO / ASSIGN_ID)` |
-| 分页 | Spring Data `Pageable` | `IPage` + `MybatisPlusInterceptor` + `PaginationInnerInterceptor` |
-| 枚举持久化 | `@Enumerated(EnumType.STRING)` | `@EnumValue` 标记码值,或配置 `default-enum-type-handler` |
-| 表/列映射 | `@Entity` / `@Table` / `@Column` | `@TableName` / `@TableField` |
-
-***
-
-## H2 Compatibility
-
-| MySQL | H2 | Notes |
-|-------|----|-------|
-| AUTO_INCREMENT | GENERATED BY DEFAULT AS IDENTITY | ID generation |
-| ENGINE=InnoDB | omit | Storage engine |
-| CHARSET=utf8mb4 | omit | Character set |
-| TIMESTAMP | TIMESTAMP WITH TIME ZONE | MySQL TIMESTAMP converts to UTC, H2 preserves offset |
-| INT | INTEGER or BIGINT | Integer types |
-| BOOLEAN / TINYINT(1) | BOOLEAN | Boolean mapping |
-| TEXT | CLOB | Large text |
-| JSON | VARCHAR(8192) or CLOB | H2 has no native JSON type |
-| ON UPDATE CURRENT_TIMESTAMP | omit — use `@PreUpdate` instead | MySQL-specific auto-update |
-| FULLTEXT INDEX | omit — use application-level search | H2 does not support FULLTEXT |
-
-**OffsetDateTime 与 MySQL 的时区行为：** MySQL 的 `TIMESTAMP` 列存储时转换为 UTC，读取时转换为会话时区（不保留时区偏移）。`DATETIME` 不做转换。H2 的 `TIMESTAMP WITH TIME ZONE` 保留完整偏移量。生产 DDL 使用 `TIMESTAMP` 或 `DATETIME`，测试用 H2 的 `TIMESTAMP WITH TIME ZONE`。
-
-***
-
-## Index Strategy
-
-**何时创建索引：**
-- 外键列（`CONSTRAINT fk_{table}_{referenced} FOREIGN KEY ...`）
-- 常查询的 WHERE 条件列
-- 唯一约束（`UNIQUE INDEX`）
-- 排序/分页查询的 ORDER BY 列
-
-**复合索引规则：**
-- 高选择性列在前
-- 遵循最左前缀匹配
-
-**命名约定：**
-- 普通索引：`idx_{table}_{column}`
-- 唯一索引：`uk_{table}_{column}`
-- 外键：`fk_{table}_{referenced_table}`
-
-***
-
-## N+1 Query Prevention
-
-```java
-// 方式一：@EntityGraph 预加载关联
-@EntityGraph(attributePaths = {"orders"})
-List<User> findAll();
-
-// 方式二：JOIN FETCH in @Query
-@Query("SELECT u FROM User u JOIN FETCH u.orders WHERE u.id = :id")
-Optional<User> findWithOrders(@Param("id") Long id);
-
-// 方式三：@BatchSize 批量加载
-@BatchSize(size = 50)
-@OneToMany(mappedBy = "user")
-private List<Order> orders;
-```
-
-***
-
-## Spring Boot 4 / Hibernate 7 数据层变化
-
-- **Hibernate 7**：`@SQLRestriction` 替代已废弃的 `@Where`（软删除过滤），行为不变
-- **`@EntityScan` 迁包**：import 改为 `org.springframework.boot.persistence.autoconfigure.EntityScan`
-- **Hibernate 注解处理器**：`hibernate-jpamodelgen` → `hibernate-processor`（生成 JPA 静态元模型）
-- **异常翻译开关**：`spring.dao.exceptiontranslation.enabled` → `spring.persistence.exceptiontranslation.enabled`
-- **Flyway 需专用 starter**：`spring-boot-starter-flyway`（不再仅靠第三方依赖）
+- 所有 DDL 经 Flyway；迁移规则（已合入永不修改、H2/MySQL 可移植、破坏性变更流程）以 `db-migration.md` 为唯一权威。
+- Spring Boot 4 数据层易错点：`@EntityScan` 使用 `org.springframework.boot.persistence.autoconfigure.EntityScan`；异常翻译属性为 `spring.persistence.exceptiontranslation.enabled`（Boot 3 的 `spring.dao.exceptiontranslation.enabled` 已改名，写旧名静默失效）；注解处理器使用 `hibernate-processor`。
+- 约束最终兜底异常由全局 Handler 映射通用 409，实体语义错误应在用例层前置检查，不能把 DataIntegrityViolation 硬编码成某一实体错误。

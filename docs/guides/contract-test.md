@@ -1,26 +1,17 @@
----
-paths:
-- '**/*.groovy'
-- '**/contract/**/*.java'
----
 # Contract Test Guide
 
-> **职责边界：** 本文件定义契约测试的目录结构、Groovy DSL 模板、Base Test 类、Checklist。测试分层与包结构见 `test-conventions.md`，API 设计规范（URL/Method/状态码）见 `api-conventions.md`。
-
-***
+> **职责边界：** 本文件定义契约测试的目录结构、Groovy DSL 模板、Base Test 类、Checklist。测试分层与包结构见 `docs/guides/testing.md`，API 设计规范（URL/Method/状态码）见 `api-conventions.md`。
 
 ## Contract Test vs API Test
 
 | 维度 | API Test | Contract Test |
 |------|----------|---------------|
 | 目的 | 验证**行为**（代码做了什么） | 验证**接口**（API 长什么样） |
-| 运行方式 | WebTestClient + RANDOM_PORT | MockMvc + RestAssuredMockMvc |
+| 运行方式 | RestTestClient + RANDOM_PORT | MockMvc + RestAssuredMockMvc |
 | 数据 | @Sql 种子数据 + JSON fixtures | 内联或文件引用的固定数据 |
 | 产出 | 测试结果 | 消费者端 Stub（供其他服务使用） |
 
 Contract test 保证 API 契约不变，即 URL、HTTP 方法、请求/响应结构保持稳定。
-
-***
 
 ## Directory
 
@@ -43,13 +34,21 @@ src/test/java/{base-package}/contract/
 └── {Entity}ContractTest.java       # extends ContractBaseTest
 ```
 
-***
-
 ## Groovy DSL Templates
 
-所有响应体必须匹配 `ApiResponse<T>` 结构：`{ code, data: { ... }, timestamp }`。
+所有响应体必须匹配目标架构 `api-conventions.md` 定义的 `ApiResponse<T>` 结构与字段空值策略。
 
-> **成功响应 code 统一为 `"000000"`，错误响应 code 按模块编号（如 `"001001"`）。** ErrorCode 枚举定义见 `exception-handling.md` §3.2。
+### 契约 helper（模板依赖，缺失即编译失败）
+
+下面模板用到的 `positiveInt()` / `nonEmpty()` / `iso8601WithOffset()` 不是框架自带的，必须先在契约文件顶部定义（每个契约文件一份，或抽到项目统一的 helper 后引入）：
+
+```groovy
+String positiveInt() { '[1-9]\\d*' }
+String nonEmpty() { '.+' }
+String iso8601WithOffset() { '\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})' }
+```
+
+> **`{success-code}` 是模板占位符，落地时必须替换为当前架构 API 规范定义的成功 code；错误 code 以 `exception-handling.md` 为准。本文件不维护第二套响应码。**
 
 ### Create (POST 201)
 ```groovy
@@ -68,7 +67,7 @@ Contract.make {
             header("Location", regex("/api/v1/{resources}/\\d+"))
         }
         body([
-            code: "000000",
+            code: "{success-code}",
             data: [
                 id       : $(regex(positiveInt())),
                 name     : $(regex(nonEmpty())),
@@ -93,7 +92,7 @@ Contract.make {
         status 200
         headers { header("Content-Type", "application/json") }
         body([
-            code: "000000",
+            code: "{success-code}",
             data: [
                 id       : 1,
                 name     : "test-name",
@@ -162,7 +161,7 @@ Contract.make {
         status 200
         headers { header("Content-Type", "application/json") }
         body([
-            code: "000000",
+            code: "{success-code}",
             data: [
                 id       : 1,
                 name     : $(regex(nonEmpty())),
@@ -192,8 +191,6 @@ Contract.make {
 }
 ```
 
-***
-
 ## Base Test Class
 
 ```java
@@ -219,14 +216,11 @@ public abstract class ContractBaseTest {
 
 **注意：** Base test class 需要使用 `@Sql` 加载种子数据，确保 contract 验证时有数据可用。
 
-***
-
 ## Checklist
-- [ ] 所有响应体匹配 `ApiResponse<T>` 结构（`code`/`data`/`timestamp`）
-- [ ] 成功响应 code 为 `"000000"`，错误响应 code 按模块编号（如 `"001001"`）
+- [ ] 响应体结构与字段空值策略匹配当前架构的 `api-conventions.md`
+- [ ] 所有 `{success-code}` 占位符已替换为当前架构 API 规范定义的成功 code；错误 code 与 `exception-handling.md` 一致
 - [ ] DELETE 契约返回 204 No Content，无响应体
-- [ ] Request/Response 字段匹配 `docs/design/api-spec-v1.md`
+- [ ] Request/Response 字段匹配项目实际维护的 API 规格
 - [ ] 使用 regex 处理动态值（id、timestamp、email）
-- [ ] 覆盖 success + error 场景（400、404）
-- [ ] 覆盖 CRUD 全部操作（POST/GET/PUT/DELETE）
-- [ ] `./scripts/run-contract-tests.sh` 通过
+- [ ] 覆盖本次新增/变更端点的 success 与有业务意义的 error 场景，不为未实现的 CRUD 操作补造契约
+- [ ] 按项目实际契约测试命令完成验证；命令不存在或环境未执行时明确报告

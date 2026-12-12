@@ -28,7 +28,7 @@ rest/fileupload/representation/  UploadResponse（record，受理回执模型；
 - `UploadPolicy` 由 `FileUploadDomainConfig` `@Bean` 从 properties 提取纯值装配（domain 不依赖 infra）
 - application 按限界上下文对称组织：`fileupload/` ↔ `domain/fileupload/`、`filescan/` ↔ `domain/filescan/`
 
-## 异常体系（exception-handling §2.1/§3 模式 B/C）
+## 异常体系（exception-handling §1/§2：唯一 `BusinessException` + `ErrorCode` 模式）
 
 - 唯一出口：`BusinessException` + `ErrorCode` 枚举（`infrastructure/domain/`），无每条件异常类
 - `BusinessException.rejected(msg)` / `virusDetected(threat)` / `scanFailed(detail[, cause])` 静态工厂
@@ -37,7 +37,7 @@ rest/fileupload/representation/  UploadResponse（record，受理回执模型；
 
 ## 编码规范
 
-`.claude/rules/`（19 个文件）按 `paths` glob 自动注入，面向 Java 21 + Spring Boot 4.1。
+`.claude/rules/`（11 个通用 core 模块 + 本项目的 `project-architecture.instructions.md`）按 `paths` glob 自动注入，面向 Java 21 + Spring Boot 4.1。按需指南在 `docs/guides/`（testing、contract-test、spring-boot-recipes、persistence-recipes、downstream-conventions、null-check-governance、code-review），不自动注入，按 `architecture.md` 顶部的路由在动工前阅读；NC 扫描器在 `scripts/agent-skills/scan_null_check.py`。
 
 ## 常用命令
 
@@ -53,6 +53,6 @@ rest/fileupload/representation/  UploadResponse（record，受理回执模型；
 
 ## 子代理 / 技能 / 命令
 
-- `.claude/agents/`：`code-reviewer`、`security-auditor`、`tdd-guide`、`build-error-resolver`
-- `.claude/skills/`：`add-endpoint`、`implement-feature`、`refactor-module`、`investigate-endpoint-new`（endpoint 链路调查报告）、`repo-wiki`、`context-file-guard`
+- `.claude/agents/`：`code-reviewer`、`security-auditor`
+- `.claude/skills/`（symlink 到 `skills/` submodule，agent-skills v6.1.0）：`investigate-endpoint`（endpoint 链路调查报告）、`setup-rules`（安装/升级规则与子代理）、`agent-harness-inspector`、`knowledge-map-writer`、`repo-wiki`；新功能/端点的 TDD 流程见 `docs/guides/testing.md`
 - `.claude/commands/`：`/code-review`、`/security-audit`（`context: fork` 路由到对应子代理）

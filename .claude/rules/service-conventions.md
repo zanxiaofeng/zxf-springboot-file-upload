@@ -1,144 +1,78 @@
 ---
 paths:
-- '**/application/**/*.java'
+  - "**/src/main/**/*Service.java"
+  - "**/src/main/**/*Handler.java"
+  - "**/src/main/**/*Executor.java"
+  - "**/src/main/**/*FacadeImpl.java"
+  - "**/src/main/**/application/**/event/**/*.java"
 ---
-# Application 层规范（事务与编排细则）
+# 用例 / Service 层通用规范
 
-> **职责边界：** application 层的结构与骨架（`ApplicationService` 唯一门面、Command/Checker/Executor、Query/QueryExecutor）由 `architecture.instructions.md` §4 定义。本文件是以下主题的**唯一权威**：事务管理细则、Domain Event 下游解耦、乐观锁处理、门面方法命名。本层全部使用具体类（无接口 + 实现对，单实现禁止预抽接口）。
+> 组件形态、业务规则归属与命名由 `architecture.md` 决定；本文件只定义事务、事件、更新语义、批量操作和并发的通用约束。
 
-***
+## 1. 用例与事务
 
-## 1. 事务边界（在门面方法上）
+- 用例入口负责编排与需外部状态的语义校验；被编排的 Executor / Checker / Repository / Mapper 不另开事务。
+- 一个公开用例方法对应一个清晰事务边界。类级 `@Transactional(readOnly = true)` + 写方法覆盖，或每个方法显式标注；项目内统一一种风格，cqrs-lite 按 architecture 在门面方法标注。
+- 传播默认 REQUIRED；`REQUIRES_NEW` 只用于确需独立提交的场景（如审计日志必须落库、不随主事务回滚）；NESTED 不是独立物理事务，采用前须验证数据库语义。回滚规则与 rollback-only 陷阱见 `exception-handling.md` §4。
+- 同类内部调用绕过 Spring AOP 代理；优先拆分协作者，不用自注入掩盖职责混乱。
+- **禁止事务内直接调用耗时下游 HTTP/SFTP**；写用例确需下游结果时，先在事务外调用，再开短事务落库并注明一致性窗口；readOnly 是优化和意图，不是数据库安全边界。
 
-事务边界统一在 `ApplicationService` 的方法上；executor、checker、repository **不加事务注解**。
+## 2. 副作用与事件
+
+- 事务内只持久化状态并发布普通 POJO/record 事实（不继承 Spring `ApplicationEvent`）；副作用由应用层监听器处理。
+
+| 监听方式 | 语义 | 适用 |
+|---------|------|------|
+| 同步 `@EventListener` | 发布调用栈内执行，失败向上传播、回滚同事务 | 必须与业务同事务完成的处理 |
+| `@TransactionalEventListener(phase = BEFORE_COMMIT)` | 提交前执行，失败阻止提交 | 同事务的补充校验 / 持久化 |
+| `@TransactionalEventListener(phase = AFTER_COMMIT)` | 提交后执行，失败不回滚业务 | 通知、唤醒等下游副作用（默认选它） |
+
+- `AFTER_COMMIT` 无活动事务时默认不执行（`fallbackExecution = true` 虽可执行但失去提交相位保证，慎用）。
+- 叠加 `@Async` 后监听器不继承原线程事务，监听内写库需 `REQUIRES_NEW` 独立事务，且存在“业务已提交、监听器未执行即宕机”的丢失窗口；要求跨重启不丢失或跨服务至少一次时，采用 Outbox 等持久化机制。
+- 监听器只处理副作用，不复制用例业务规则；下游实现与失败分类见 `docs/guides/downstream-conventions.md`。
 
 ```java
-@Service
-@RequiredArgsConstructor
-public class ApplicationService {
+// 用例方法（事务内）：只持久化并发布 record 事实
+eventPublisher.publishEvent(new {Entity}CreatedEvent(saved.getId(), saved.getName()));
 
-    @Transactional                        // 写方法：读写事务
-    public {Entity} {domain}Create(Create{Entity}Command command) {
-        return create{Entity}CommandExecutor.execute(command);
-    }
+// 监听器（事务提交后执行）：调用下游 Client
+@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+public void onCreated({Entity}CreatedEvent event) { client.sendNotification(event); }
 
-    @Transactional(readOnly = true)       // 读方法：只读事务
-    public Page<{Entity}> {domain}sAll({Entity}ListQuery query) {
-        return {domain}ListQueryExecutor.execute(query);
-    }
+// 多种事件：sealed 接口 + 穷尽 switch，不写 default
+public sealed interface {Entity}Event permits {Entity}Created, {Entity}Cancelled { }
+```
+
+## 3. DTO、更新语义与批量操作
+
+- **Mapper 边界**：无状态 `@Component` 手动映射，不查询 Repository、不夹带业务校验（用例层先取齐数据再交给它）；选型见 `java-coding-standard.md` §3。
+- **Update 的 `null` = 不更新，不是清空**；需要清空时用显式标志字段或独立端点。**必须先 `repository.findById(id).orElseThrow(...)` 加载受管实体，再逐字段判空调用实体领域方法**；**严禁 `new` 一个新 Entity 把请求字段拷进去直接 `save()`**（会导致未传字段、`createdAt` 及 `@Version` 被覆盖或丢失！）。
+
+```java
+@Transactional
+public {Entity}Response update(Long id, Update{Entity}Request request) {
+    {Entity} entity = repository.findById(id)
+            .orElseThrow(() -> new BusinessException(ErrorCode.{ENTITY}_NOT_FOUND, id));
+    if (request.name() != null) { entity.rename(request.name()); }
+    return mapper.toResponse(entity);
 }
 ```
 
-**规则：**
-- 一个门面方法 = 一个事务边界；不在方法内再开嵌套事务编排多个 executor
-- 只读优化的实际收益：Hibernate 跳过脏检查、FlushMode 收紧、部分驱动对只读连接优化
-- 默认回滚规则：仅 `RuntimeException` 与 `Error` 回滚；需覆盖时 `@Transactional(rollbackFor = Exception.class)`（业务异常全部继承 `BusinessException`（RuntimeException），正常无需覆盖）
+- **批量操作防应用层 N+1**：处理集合输入时，**严禁在 `for` / `stream` 循环内逐条调用 `repository.findById()` 或下游接口**；必须先用 `findAllById` / `WHERE x IN (:list)` 一次查出并转为 `Map<ID, Entity>` 内存关联，写操作优先批量 `saveAll`。
+- **缩小写事务锁粒度**：若写用例包含“复杂计算 / 文件流解析 / 只读远程预检“，应在开启数据库写操作前完成准备，避免长事务占用数据库连接池。
 
-### 传播行为
+## 4. 并发与查询
 
-| 传播类型 | 使用场景 |
-|----------|----------|
-| `REQUIRED`（默认） | 绝大多数业务方法 |
-| `REQUIRES_NEW` | 审计日志等无论外层事务成败都必须落库的场景 |
-| `NESTED` | 基于 savepoint 的嵌套（同一物理事务，非独立子事务）；内层异常仍向上传播，外层只有 `catch` 该异常才能保留更改。JTA 不支持；JDBC 与常见驱动（含 H2）多数可用，但与模式/版本相关——**使用前以目标库实测为准**。真正需独立事务的场景用 `REQUIRES_NEW` |
+- 请求携带 version 时可在用例入口提前比对，最终冲突仍由全局 Handler 统一映射 409。
+- JPA flush 可能发生在代理提交阶段，禁止在用例方法内 try-catch 乐观锁异常假装能可靠处理。
+- 重试（如 `@Retryable`）仅用于明确可重试的失败，且**必须确保 Retry advice 先于 Transaction advice 执行**（否则在已标记 rollback 的同一旧事务内重试必败）；不对业务拒绝或不确定已执行的副作用盲目重试。
+- 集合查询返回空集合，不返回 null；用例循环互调、为未来多实现预抽接口（架构 Port/Facade 除外）同样禁止。
 
-### 自引用代理陷阱
+## 5. 并发写选型（防“读-改-写”竞态）
 
-同 bean 内部方法调用**绕过 AOP 代理**，`@Transactional` 不生效。门面方法保持扁平转发即可天然规避；确需内部调用时，重构为独立 executor，而不是 `@Lazy` 自注入。
-
-***
-
-## 2. Domain Event：事务外下游调用
-
-**规则：禁止在事务方法内直接调用下游 HTTP / 耗时服务**（详见 `architecture.instructions.md` 反模式 #4）。副作用通过 Domain Event 移到事务提交之后：
-
-```java
-// Executor：事务内只发布事件（不注入下游 Client）
-private final ApplicationEventPublisher eventPublisher;
-
-public User execute(Create{Entity}Command command) {
-    checker.check(command);
-    {Entity} saved = {domain}Service.save(toNew{Entity}(command));
-    eventPublisher.publishEvent(
-            new {Entity}CreatedEvent(saved.getId(), saved.getName(), saved.getEmail()));
-    return saved;
-}
-
-// Listener：application/event/ 层，事务提交后执行；可注入 infrastructure 的具体 Client
-@Slf4j
-@Component
-@RequiredArgsConstructor
-public class {Entity}CreatedNotificationListener {
-    private final {ServiceName}Client client;
-
-    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
-    public void onCreated({Entity}CreatedEvent event) {
-        client.sendNotification(event.id(), event.name());
-    }
-}
-```
-
-**好处：**
-- executor 不依赖下游 Client，下游故障不拖垮主流程事务
-- 下游调用在事务外执行，不持有数据库连接与锁
-- 新增副作用只需新增 Listener，符合开闭原则
-
-> 下游 Client 实现与错误分类见 `downstream-conventions.md`。
-
-***
-
-## 3. 乐观锁处理
-
-使用 `@Version` 的实体在并发更新时可能抛出 `OptimisticLockingFailureException`。处理分两层：
-
-**第一层（首选）——Checker 显式比对 version**，把绝大多数冲突提前为明确的业务异常：
-
-```java
-// checker 只读校验、只抛异常
-public void check({Entity} existing, Update{Entity}Command command) {
-    if (!existing.getVersion().equals(command.version())) {
-        throw new ConflictException(ErrorCode.VERSION_CONFLICT, existing.getId());
-    }
-}
-```
-
-**第二层（兜底）——GlobalExceptionHandler 统一转换**：check 与 flush 之间仍存在并发窗口，`OptimisticLockingFailureException` 在事务提交时才可能抛出（JPA 脏检查 flush 发生在方法返回后的代理内），**在 executor / 门面方法内 try-catch 它通常捕获不到——禁止这种写法**。由 `GlobalExceptionHandler` 的 `@ExceptionHandler(OptimisticLockingFailureException.class)` 兜底返回 409。
-
-**重试（可选）**：低冲突场景可引入 spring-retry（`@EnableRetry` + `@Retryable`），且必须确保 Retry advice 先于 Transaction advice（否则重试不携带新事务）。未引入 spring-retry 时只用上面两层。
-
-> 异常体系与全局处理见 `exception-handling.md`。
-
-***
-
-## 4. 门面方法命名
-
-门面已由 `{domain}` 限定实体上下文，方法名 = `{domain}{Action}`：
-
-| 操作 | 命名 | 示例 |
-|------|------|------|
-| 创建 | `{domain}Create` | `userCreate(command)` |
-| 更新 | `{domain}Update` | `userUpdate(command)` |
-| 按 ID 删除 | `{domain}DeleteById` | `userDeleteById(id)` |
-| 按 ID 查询 | `{domain}ById` | `userById(query)` |
-| 列表查询 | `{domain}sAll` | `usersAll(query)` |
-| 领域动作 | `{domain}{Verb}` | `uploadFile(command)` |
-
-Domain Service（domain 层）的方法命名为另一套：`byId` / `all` / `save` / `deleteById` / `existsBy{Field}`，见 `architecture.instructions.md` §3.4。
-
-***
-
-## 5. 部分更新语义（Update Command）
-
-Update Command 中字段为 `null` 表示**不更新**，而非清空；判空赋值在 executor 内完成：
-
-```java
-public User execute(Update{Entity}Command command) {
-    {Entity} existing = {domain}Service.byId(command.id())
-            .orElseThrow(() -> new NotFoundException(ErrorCode.{ENTITY}_NOT_FOUND, command.id()));
-    checker.check(existing, command);
-    if (command.name() != null) { existing.rename(command.name()); }
-    return {domain}Service.save(existing);
-}
-```
-
-> Command 的 record 定义与 Bean Validation 注解规范见 `validation.md`；HTTP 语义异常（`NotFoundException` / `ConflictException`）见 `exception-handling.md`。
+| 并发场景 | 最佳选型（采用） | 劣化写法（禁止） |
+|---------|------------------|------------------|
+| 唯一性（用户名、订单号） | 用例层前置查重给出友好错误 + **DDL 唯一约束兜底**，`DataIntegrityViolationException` 由全局 Handler 映射 409 | 只查不建唯一约束（并发下重复落库）；只靠约束不给前置检查 |
+| 扣减 / 余额 / 库存 | **条件 UPDATE**：`update … set stock = stock - :n where id = :id and stock >= :n`，按影响行数判定成败 | 读-改-写（`getStock()` → 计算 → `setStock()`）；依赖 `synchronized` 或盲目重试 |
+| 重复提交（POST 重试、消息重投） | 幂等键 + 去重记录（唯一约束），重复请求返回首次结果 | 只靠前端防抖，服务端不做幂等 |

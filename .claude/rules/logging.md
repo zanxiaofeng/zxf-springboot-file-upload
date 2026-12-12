@@ -1,258 +1,29 @@
 ---
 paths:
-- '**/*.java'
+  - "**/src/main/**/*.java"
+  - "**/logback*.xml"
 ---
 # Logging Conventions
 
-Use `@Slf4j` (Lombok). Never declare a manual `Logger` field.
+> 本文件定义生产代码日志与脱敏强约束；MDC Filter、结构化日志 YAML 与完整脱敏实现见 `docs/guides/spring-boot-recipes.md` §3。
 
-## SLF4J Rules
+## 1. SLF4J 与异常日志契约
 
-1. **Use placeholder format** — never `String.format` or string concatenation
-2. **Exception logs must include the exception object** as the last argument (outputs stack trace)
-3. **Placeholder count must match parameter count** — the exception object does not count as a placeholder
+- 统一使用 Lombok `@Slf4j` 与 `{}` 占位符且数量匹配；ERROR 日志必须把异常对象作为最后一个参数（禁止只打 `ex.getMessage()`）。
+- 普通参数无需 level guard；昂贵构造的 DEBUG 参数（如 `toJson()`）先判断级别。
+- 一次异常只在最终处理点记录一次（遵守 `exception-handling.md`），禁止“log 后原样再抛”。
 
-```java
-// Correct
-log.error("Failed to process, key: {}", key, ex);
-log.info("User login, userId: {}, username: {}", userId, username);
-log.warn("Retry attempt {} for {}", attempt, operation, ex);
+| Level | 用途 |
+|-------|------|
+| ERROR | 未预期、需告警的失败；附完整异常对象 |
+| WARN | 可预期业务拒绝、降级、重试；通常不附业务异常堆栈 |
+| INFO | 有审计/运维价值的业务事实与生命周期，不记录每个普通步骤 |
+| DEBUG | 诊断上下文；生产默认关闭 |
 
-// Wrong — missing exception object, no stack trace
-log.error("Failed to process, key: {}, exception: {}", key, ex.getMessage());
-// Wrong — string concatenation
-log.debug("User login, userId: " + userId);
-```
+## 2. MDC Trace ID 与敏感数据脱敏
 
-## Log Levels
-
-| Level | When to use | Production |
-|-------|-------------|------------|
-| **ERROR** | Unrecoverable failure (DB connection lost, config error) | Enabled |
-| **WARN** | Recoverable issue (degraded service, retry, deprecated API) | Enabled |
-| **INFO** | Business events & lifecycle (login, order, startup) | Enabled |
-| **DEBUG** | Diagnostics (params, flow, HTTP req/res) | Disabled |
-
-## What to Log
-
-- Application lifecycle: startup, shutdown, config loaded
-- Business operations: `log.info("Order created, orderId: {}, amount: {}", orderId, amount)`
-- All exceptions with context: `log.error("Payment failed, orderId: {}", orderId, ex)`
-- External calls: `log.debug("Calling API, url: {}, method: {}", url, method)`
-
-## What NOT to Log
-
-- Passwords, tokens, PII — always mask sensitive data
-- 在 DEBUG 日志中传入**昂贵构造的参数**(如 `log.debug("x: {}", buildExpensive())`)时,需 `if (log.isDebugEnabled())` guard 避免无谓构造;SLF4J 2.x 占位符日志(`log.debug("x: {}", x)`)已先做级别检查,普通参数无需 guard
-
-## Standard Templates
-
-```java
-// Normal operation
-log.info("Operation completed, result: {}", result);
-log.debug("Processing request, param: {}", param);
-
-// Exception — include context + exception object
-log.error("Failed to process, key: {}", key, ex);
-
-// Performance
-log.info("Query completed, duration: {}ms, rows: {}", duration, rows);
-```
-
-## MDC / Trace ID
-
-Inject a `traceId` into the Mapped Diagnostic Context (MDC) on every request via a Servlet Filter. This enables log correlation across services.
-
-### Log Pattern
-
-```
-%d{ISO8601} [%thread] %-5level %logger{36} [traceId:%X{traceId}] - %msg%n
-```
-
-Add this pattern to `logback-spring.xml`:
-
-```xml
-<configuration>
-    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
-        <encoder>
-            <pattern>%d{ISO8601} [%thread] %-5level %logger{36} [traceId:%X{traceId}] - %msg%n</pattern>
-        </encoder>
-    </appender>
-    <root level="INFO">
-        <appender-ref ref="CONSOLE" />
-    </root>
-</configuration>
-```
-
-### Trace Filter
-
-```java
-@Slf4j
-@Component
-@Order(Ordered.HIGHEST_PRECEDENCE)
-public class TraceIdFilter implements Filter {
-
-    @Override
-    public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
-            throws IOException, ServletException {
-        // 上游 traceId 必须白名单校验(防日志注入 / 响应头分裂 CRLF),不合法则丢弃重新生成
-        String traceId = Optional.ofNullable(((HttpServletRequest) request).getHeader("X-Trace-Id"))
-                .filter(id -> id != null && id.matches("[A-Za-z0-9_-]{8,128}"))
-                .orElse(UUID.randomUUID().toString());
-        MDC.put("traceId", traceId);
-
-        // Propagate trace ID in response header
-        if (response instanceof HttpServletResponse httpServletResponse) {
-            httpServletResponse.setHeader("X-Trace-Id", traceId);
-        }
-
-        try {
-            chain.doFilter(request, response);
-        } finally {
-            // Clean up MDC to prevent thread-local leaks in thread pool
-            MDC.remove("traceId");
-        }
-    }
-}
-```
-
-**Rules:**
-- Always clean up MDC in `finally` — servlet containers reuse threads, and stale MDC values leak across requests
-- Accept `X-Trace-Id` from upstream services; generate a new UUID if absent
-- Return the same `X-Trace-Id` in the response header for client-side correlation
-
-## Structured Logging
-
-### Spring Boot 4.0 Built-in JSON Logging
-
-Spring Boot 4.0+ supports structured logging natively via configuration:
-
-```yaml
-# application.yml — SB4.1 结构化日志:合法格式 id 仅 ecs / gelf / logstash(json 非合法 id 会被静默忽略)
-logging:
-  structured:
-    format:
-      console: logstash   # 或 ecs / gelf
-      file: logstash
-```
-
-This outputs log events as JSON without additional dependencies.
-
-### Logstash Encoder (ELK / Datadog / CloudWatch)
-
-For environments using the ELK stack, Datadog, or CloudWatch Logs, use `logstash-logback-encoder`:
-
-```xml
-<!-- pom.xml -->
-<dependency>
-    <groupId>net.logstash.logback</groupId>
-    <artifactId>logstash-logback-encoder</artifactId>
-    <version>8.0</version>
-</dependency>
-```
-
-```xml
-<!-- logback-spring.xml -->
-<appender name="JSON" class="ch.qos.logback.core.ConsoleAppender">
-    <encoder class="net.logstash.logback.encoder.LogstashEncoder">
-        <includeMdc>true</includeMdc>
-        <customFields>{"app_name":"{project}"}</customFields>
-    </encoder>
-</appender>
-```
-
-### When to Use Structured vs Unstructured
-
-| Environment | Format | Reason |
-|-------------|--------|--------|
-| Local development | Unstructured (plain text) | Human-readable in console |
-| CI/CD pipelines | Unstructured | Readable in build logs |
-| Staging / Production | Structured (JSON) | Machine-parseable, searchable in log aggregation |
-
-## Spring Boot 4 日志相关默认行为
-
-- **Logback 默认 charset 为 UTF-8**（与 Log4j2 行为对齐，无需显式配置）
-- **Liveness / Readiness 探针默认启用**：Actuator health 端点默认暴露 `liveness` / `readiness` 组；如不需要可用 `management.endpoint.health.probes.enabled=false` 关闭
-- **DevTools Live Reload 默认禁用**：如需启用设 `spring.devtools.livereload.enabled=true`
-
-## Sensitive Data Masking
-
-Never log sensitive fields in plain text. Always mask before logging.
-
-### Fields That Must Always Be Masked
-
-| Category | Fields |
-|----------|--------|
-| Authentication | password, secret, token, apiKey, accessToken, refreshToken |
-| Financial | creditCard, cardNumber, cvv, bankAccount |
-| PII | ssn, idNumber, passportNumber |
-| Health | medicalRecord, diagnosis |
-
-### Inline Masking Pattern
-
-> **优先用下方 `MaskUtils`(已处理 null / 越界)。** 仅当一次性场景用内联 `substring` 时,**必须先判空 + 长度**,避免 NPE / `StringIndexOutOfBoundsException`:
-
-```java
-// Phone number: show first 3 digits only(先判空 + 长度)
-if (phone != null && phone.length() >= 3) {
-    log.info("User login, phone: {}****", phone.substring(0, 3));
-}
-
-// ID number: show first 4 and last 4
-if (idNumber != null && idNumber.length() >= 8) {
-    log.info("ID verification, number: {}****{}", idNumber.substring(0, 4), idNumber.substring(idNumber.length() - 4));
-}
-
-// Email: show first character and domain(校验含 @)
-int at = email == null ? -1 : email.indexOf('@');
-if (at > 0) {
-    log.info("Email changed, email: {}***@{}", email.charAt(0), email.substring(at + 1));
-}
-```
-
-### Dedicated Masking Utility
-
-For repeated masking logic, create a utility method:
-
-```java
-@UtilityClass               // lombok.experimental.UtilityClass;工具类规范见 java-coding-standard.md §5.2
-public class MaskUtils {
-
-    /**
-     * Masks a string, showing the first {@code visiblePrefix} characters.
-     * "13812345678" with visiblePrefix=3 → "138****"
-     */
-    public String mask(String value, int visiblePrefix) {  // @UtilityClass 自动 static
-        if (value == null || value.length() <= visiblePrefix) {
-            return "***";
-        }
-        return value.substring(0, visiblePrefix) + "****";
-    }
-
-    /**
-     * Masks a string, showing first and last N characters.
-     * "6222021234567890" with 4/4 → "6222****7890"
-     */
-    public String maskMiddle(String value, int visiblePrefix, int visibleSuffix) {
-        if (value == null || value.length() <= visiblePrefix + visibleSuffix) {
-            return "***";
-        }
-        return value.substring(0, visiblePrefix) + "****" + value.substring(value.length() - visibleSuffix);
-    }
-
-    /**
-     * Full mask for tokens, passwords, secrets.
-     */
-    public String maskAll(String value) {
-        return "***";  // token 类脱敏不暴露原值,null 与非 null 均返回 ***
-    }
-}
-```
-
-Usage:
-
-```java
-log.info("User login, phone: {}", MaskUtils.mask(phone, 3));
-log.info("Card payment, card: {}", MaskUtils.maskMiddle(cardNumber, 4, 4));
-log.info("Auth attempt, token: {}", MaskUtils.maskAll(token));
-```
+- 每个请求由 Servlet Filter 注入 MDC `traceId` 并写入响应头 `X-Trace-Id`（`GlobalExceptionHandler` 同样返回）；上游值按 `[A-Za-z0-9_-]{8,128}` 白名单校验，不合法则重新生成；MDC 必须在 `finally` 中清理。logback pattern 含 `%X{traceId}`：`%d{ISO8601} [%thread] %-5level %logger{36} [traceId:%X{traceId}] - %msg%n`。
+- 异步/虚拟线程场景必须验证 MDC 传播，不能假设 ThreadLocal 自动继承。
+- 密码、密钥、token、Cookie、Authorization、银行卡、证件号、健康信息等严禁原样进入日志、异常消息或请求/响应体；外部调用只记录 method、已脱敏 URI、状态码与耗时。
+- 脱敏统一调用 `MaskUtils`（`MaskUtils.mask(val, prefix)` / `MaskUtils.maskMiddle(val, prefix, suffix)` / `MaskUtils.maskAll(val)`，对 null 或长度不足安全返回 `"***"`；按类型的用法见 guide §3.3），**禁止在调用点散落手写 `substring`**。
+- 生产结构化日志只使用 Spring Boot 4 原生支持的 `ecs` / `gelf` / `logstash` 格式 id（`json` 非合法 id 会被静默忽略）。
